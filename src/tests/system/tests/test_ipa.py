@@ -848,6 +848,43 @@ def test_ipa__hbac_permitted_users_can_login(client: Client, ipa: IPA):
 
 @pytest.mark.importance("high")
 @pytest.mark.topology(KnownTopology.IPA)
+def test_ipa__hbac_rule_is_applied_until_ipa_hbac_refresh_interval(client: Client, ipa: IPA):
+    """
+    :title: User removed from HBAC rule can login until `ipa_hbac_refresh` elapses
+    :setup:
+        1. Add a user1
+        2. Disable the allow_all HBAC rule
+        3. Create an HBAC rule granting the user sshd access
+        4. Set `ipa_hbac_refresh` to 30 seconds and restart SSSD
+    :steps:
+        1. Authenticate as the user1
+        2. Remove the user1 from the HBAC rule and authenticate again
+        3. Wait for `ipa_hbac_refresh` and authenticate again
+    :expectedresults:
+        1. Authentication succeeds
+        2. Authentication still succeeds from the cached rules
+        3. Authentication fails
+    :customerscenario: False
+    """
+    ipa.user("user1").add()
+    ipa.hbac("allow_all").disable()
+    ipa.hbac("ssh_access").create(users="user1", hosts=client.hostnameutils.name, services="sshd")
+
+    # 30s covers the second SSH; 10s expires first and 20s flakes when IPA is slow.
+    client.sssd.domain["ipa_hbac_refresh"] = "30"
+    client.sssd.restart()
+
+    assert client.auth.ssh.password("user1", "Secret123"), "user1 should have access!"
+
+    ipa.hbac("ssh_access").remove_members(users=["user1"])
+    assert client.auth.ssh.password("user1", "Secret123"), "user1 should still have access before refresh!"
+
+    time.sleep(30)
+    assert not client.auth.ssh.password("user1", "Secret123"), "user1 should be denied after refresh!"
+
+
+@pytest.mark.importance("high")
+@pytest.mark.topology(KnownTopology.IPA)
 def test_ipa__hbac_permitted_group_users_can_login(client: Client, ipa: IPA):
     """
     :title: Validate HBAC rule-based access control using user groups
